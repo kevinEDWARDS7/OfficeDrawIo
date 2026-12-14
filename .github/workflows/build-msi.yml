@@ -1,0 +1,80 @@
+name: Build OfficeDrawIo x64 MSI
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ master, build-x64 ]
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Check VSTO targets and WiX v3
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -property installationPath
+          Write-Host "VS Path: $vsPath"
+
+          $vstoTargets = Get-ChildItem -Path "$vsPath\MSBuild" -Recurse -Filter "Microsoft.VisualStudio.Tools.Office.targets" -ErrorAction SilentlyContinue
+          if (-not $vstoTargets) {
+            Write-Host "Installing Office/VSTO workload..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            Start-Process -FilePath $installer -ArgumentList "modify --installPath `"$vsPath`" --add Microsoft.VisualStudio.Workload.Office --includeRecommended --quiet --norestart --nocache" -Wait -NoNewWindow
+          } else {
+            Write-Host "VSTO targets found: $($vstoTargets.FullName)"
+          }
+
+          $wixTargets = "${env:ProgramFiles(x86)}\MSBuild\Microsoft\WiX\v3.x\Wix.targets"
+          if (-not (Test-Path $wixTargets)) {
+            Write-Host "Installing WiX Toolset v3..."
+            choco install wixtoolset --version=3.11.2 -y --no-progress
+          } else {
+            Write-Host "WiX v3 targets found: $wixTargets"
+          }
+
+      - name: Generate self-signed cert for VSTO manifest signing
+        shell: pwsh
+        run: |
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=OfficeDrawIo Local Build" -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy Exportable -NotAfter (Get-Date).AddYears(5)
+          $thumb = $cert.Thumbprint
+          Write-Host "Generated Cert Thumbprint: $thumb"
+          "CERT_THUMBPRINT=$thumb" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          $pwd = ConvertTo-SecureString -String "OfficeDrawIoBuild" -Force -AsPlainText
+          Export-PfxCertificate -Cert $cert -FilePath "OfficeDrawIoPpt\OfficeDrawIoPpt_TemporaryKey.pfx" -Password $pwd | Out-Null
+          Export-PfxCertificate -Cert $cert -FilePath "OfficeDrawIoWord\OfficeDrawIo_TemporaryKey.pfx" -Password $pwd | Out-Null
+
+      - name: Build OfficeDrawIo Projects (Release)
+        shell: pwsh
+        run: |
+          $thumb = $env:CERT_THUMBPRINT
+          msbuild OfficeDrawIo\OfficeDrawIo.csproj /p:Configuration=Release /p:Platform=AnyCPU /v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          msbuild OfficeDrawIoWord\OfficeDrawIoWord.csproj /p:Configuration=Release /p:Platform=AnyCPU /p:SignManifests=true /p:ManifestCertificateThumbprint=$thumb /p:ManifestKeyFile=OfficeDrawIo_TemporaryKey.pfx /v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          msbuild OfficeDrawIoPpt\OfficeDrawIoPpt.csproj /p:Configuration=Release /p:Platform=AnyCPU /p:SignManifests=true /p:ManifestCertificateThumbprint=$thumb /p:ManifestKeyFile=OfficeDrawIoPpt_TemporaryKey.pfx /v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build OfficeDrawIoSetup x64 MSI
+        shell: pwsh
+        run: |
+          msbuild OfficeDrawIoSetup\OfficeDrawIoSetup.wixproj /p:Configuration=Release /p:Platform=x64 /v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem -Path "OfficeDrawIoSetup\bin\x64\Release" -Filter "*.msi" | Format-Table Name, Length, FullName
+
+      - name: Upload x64 MSI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OfficeDrawIo-x64-MSI
+          path: OfficeDrawIoSetup/bin/x64/Release/*.msi
+          if-no-files-found: error
