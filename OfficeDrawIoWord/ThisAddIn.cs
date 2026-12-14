@@ -29,6 +29,7 @@ namespace OfficeDrawIoWord
         private SettingsAdapter _settings;
         private SettingsForm _sf;
         private FileSystemWatcher _watcher;
+        private LinkedFileWatcher _linkedWatcher;
         private readonly BiDictionary<Guid, int> _editMap = new BiDictionary<Guid, int>();
         private readonly object _notifyChangedLockObj = new object();
 
@@ -55,11 +56,14 @@ namespace OfficeDrawIoWord
             Application.WindowSelectionChange += Application_WindowSelectionChange;
 
             EnsureStartFileWatcher();
+            _linkedWatcher = new LinkedFileWatcher(OnLinkedFileChanged);
         }
 
         private void ThisAddIn_Shutdown(object sender, System.EventArgs e)
         {
             EnsureStopFileWatcher();
+            _linkedWatcher?.Dispose();
+            _linkedWatcher = null;
 
             try 
             {
@@ -79,7 +83,7 @@ namespace OfficeDrawIoWord
             foreach (Word.InlineShape shape in ActiveDocument.InlineShapes)
             {
                 if (shape.Range.InRange(Application.Selection.Range) 
-                    && shape.Title.IndexOf(Util.OfficeDrawIoPayloadPrexix, StringComparison.Ordinal) == 0)
+                    && Util.IsDrawIoShapeTitle(shape.Title))
                 {
                     yield return new ShapeHolder(shape);
                 }
@@ -87,7 +91,7 @@ namespace OfficeDrawIoWord
 
             foreach (Word.Shape shape in Application.Selection.ShapeRange)
             {
-                if(shape.Title.IndexOf(Util.OfficeDrawIoPayloadPrexix, StringComparison.Ordinal) == 0)
+                if (Util.IsDrawIoShapeTitle(shape.Title))
                     yield return new ShapeHolder(shape);
             }
         }
@@ -140,8 +144,202 @@ namespace OfficeDrawIoWord
             }
         }
 
+        public void ImportDiagramOnDocument()
+        {
+            if (!ValidateDependencies())
+                return;
+
+            var linkedFilePath = Util.PromptSelectDrawIoFile("Import Draw.io File");
+            if (linkedFilePath == null)
+                return;
+
+            try
+            {
+                using (new ScopedCursor(Cursors.WaitCursor))
+                {
+                    AddLinkedDiagramInlineShape(linkedFilePath, null, null);
+                    _linkedWatcher?.WatchFile(linkedFilePath);
+                }
+            }
+            catch (Exception m)
+            {
+                var msg = $"Failed to import Draw.io diagram. Error: {m.Message}";
+                MessageBox.Show(msg, Application.ActiveWindow.Caption, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private ShapeHolder AddLinkedDiagramInlineShape(string linkedFilePath, Word.Range range, float? width)
+        {
+            if (range == null)
+                range = ActiveDocument.Application.Selection.Range;
+
+            var displayPngPath = Util.PrepareDisplayPng(_settings.DrawIoExePath, linkedFilePath, _userTmpFilesDir, out var isTransientPng);
+            try
+            {
+                var shape = ActiveDocument.InlineShapes.AddPicture(FileName: displayPngPath, Range: range);
+                shape.Title = Util.EncodeLinkedFile(linkedFilePath);
+                shape.LockAspectRatio = Microsoft.Office.Core.MsoTriState.msoTrue;
+                if (width.HasValue)
+                    shape.Width = width.Value;
+                return new ShapeHolder(shape);
+            }
+            finally
+            {
+                if (isTransientPng)
+                {
+                    try { File.Delete(displayPngPath); } catch { }
+                }
+            }
+        }
+
+        private ShapeHolder AddLinkedDiagramShape(string linkedFilePath, RectangleF rect)
+        {
+            var displayPngPath = Util.PrepareDisplayPng(_settings.DrawIoExePath, linkedFilePath, _userTmpFilesDir, out var isTransientPng);
+            try
+            {
+                var shape = ActiveDocument.Shapes.AddPicture(FileName: displayPngPath, Left: rect.Left, Top: rect.Top);
+                shape.Title = Util.EncodeLinkedFile(linkedFilePath);
+                shape.LockAspectRatio = Microsoft.Office.Core.MsoTriState.msoTrue;
+                shape.Width = rect.Width;
+                return new ShapeHolder(shape);
+            }
+            finally
+            {
+                if (isTransientPng)
+                {
+                    try { File.Delete(displayPngPath); } catch { }
+                }
+            }
+        }
+
+        private void OnLinkedFileChanged(string linkedFilePath)
+        {
+            TheWindowsFormsSynchronizationContext.Send(d =>
+            {
+                using (new ScopedCursor(Cursors.WaitCursor))
+                    LinkedFileNotifyChanged(linkedFilePath);
+            }, null);
+        }
+
+        public void LinkedFileNotifyChanged(string linkedFilePath)
+        {
+            var lockTaken = false;
+            try
+            {
+                Monitor.TryEnter(_notifyChangedLockObj, ref lockTaken);
+                if (!lockTaken)
+                    return;
+
+                if (ActiveDocument == null || !File.Exists(linkedFilePath))
+                    return;
+
+                var normalizedTarget = Path.GetFullPath(linkedFilePath);
+
+                var inlineMatches = new List<Word.InlineShape>();
+                foreach (Word.InlineShape shape in ActiveDocument.InlineShapes)
+                {
+                    if (Util.IsLinkedPayload(shape.Title))
+                    {
+                        try
+                        {
+                            var shapePath = Path.GetFullPath(Util.DecodeLinkedFile(shape.Title));
+                            if (string.Equals(shapePath, normalizedTarget, StringComparison.OrdinalIgnoreCase))
+                                inlineMatches.Add(shape);
+                        }
+                        catch { }
+                    }
+                }
+
+                foreach (var oldShape in inlineMatches)
+                {
+                    var range = oldShape.Range;
+                    var width = oldShape.Width;
+                    oldShape.Delete();
+                    AddLinkedDiagramInlineShape(normalizedTarget, range, width);
+                }
+
+                var floatingMatches = new List<Word.Shape>();
+                foreach (Word.Shape shape in ActiveDocument.Shapes)
+                {
+                    if (Util.IsLinkedPayload(shape.Title))
+                    {
+                        try
+                        {
+                            var shapePath = Path.GetFullPath(Util.DecodeLinkedFile(shape.Title));
+                            if (string.Equals(shapePath, normalizedTarget, StringComparison.OrdinalIgnoreCase))
+                                floatingMatches.Add(shape);
+                        }
+                        catch { }
+                    }
+                }
+
+                foreach (var oldShape in floatingMatches)
+                {
+                    var rect = new RectangleF(oldShape.Left, oldShape.Top, oldShape.Width, oldShape.Height);
+                    var rotation = oldShape.Rotation;
+                    oldShape.Delete();
+                    var newShape = AddLinkedDiagramShape(normalizedTarget, rect);
+                    newShape.Shape.Rotation = rotation;
+                }
+            }
+            catch (Exception m)
+            {
+                MessageBox.Show($"Something went wrong while refreshing linked Draw.io diagram.\r\nError details:\r\n{m.Message}",
+                    Application.ActiveWindow.Caption, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                if (lockTaken)
+                    Monitor.Exit(_notifyChangedLockObj);
+            }
+        }
+
+        private void EditLinkedDiagramShape(ShapeHolder shape)
+        {
+            if (!ValidateDependencies())
+                return;
+
+            var linkedFilePath = Util.DecodeLinkedFile(shape.Title);
+            if (!File.Exists(linkedFilePath))
+            {
+                MessageBox.Show($"Linked Draw.io file not found:\r\n{linkedFilePath}",
+                    Application.ActiveWindow.Caption, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            _linkedWatcher?.WatchFile(linkedFilePath);
+
+            var wnd = NativeWindowHelper.FindWindow($"{Path.GetFileName(linkedFilePath)} - draw.io");
+            if (wnd != IntPtr.Zero)
+            {
+                NativeWindowHelper.RestoreFromMinimized(wnd);
+                NativeWindowHelper.SetForegroundWindow(wnd);
+                return;
+            }
+
+            try
+            {
+                var process = new Process();
+                process.StartInfo.FileName = _settings.DrawIoExePath;
+                process.StartInfo.Arguments = $"\"{linkedFilePath}\"";
+                process.StartInfo.WindowStyle = ProcessWindowStyle.Maximized;
+                process.Start();
+            }
+            catch (Exception m)
+            {
+                var msg = $"Failed to start Draw.io Desktop application for file {linkedFilePath}. Error: {m}.";
+                MessageBox.Show(msg, Application.ActiveWindow.Caption, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
         public void EditDiagramShape(ShapeHolder shape)
         {
+            if (Util.IsLinkedPayload(shape.Title))
+            {
+                EditLinkedDiagramShape(shape);
+                return;
+            }
+
             Trace.WriteLine($"EditDiagramShape: AnchorID: {shape.AnchorID}");
             if (shape.AnchorID == 0)
                 return;
@@ -304,9 +502,18 @@ namespace OfficeDrawIoWord
                 var index = 1;
                 foreach (var shape in sels)
                 {
-                    var filePath = Path.Combine(dlg.SelectedPath, $"{index++}.drawio.png");
-                    var pngBytes = Util.DecodePngFile(shape.Title);
-                    File.WriteAllBytes(filePath, pngBytes);
+                    if (Util.IsLinkedPayload(shape.Title))
+                    {
+                        var srcPath = Util.DecodeLinkedFile(shape.Title);
+                        if (File.Exists(srcPath))
+                            File.Copy(srcPath, Path.Combine(dlg.SelectedPath, Path.GetFileName(srcPath)), true);
+                    }
+                    else
+                    {
+                        var filePath = Path.Combine(dlg.SelectedPath, $"{index++}.drawio.png");
+                        var pngBytes = Util.DecodePngFile(shape.Title);
+                        File.WriteAllBytes(filePath, pngBytes);
+                    }
                 }
             }
             catch (Exception m)

@@ -23,11 +23,17 @@ namespace OfficeDrawIoPpt
             btnEditDiagram.Enabled = shape != null;
             btnExport.Enabled = shape != null;
             btnAddDiagram.Enabled = shape == null;
+            btnImportDiagram.Enabled = shape == null;
         }
 
         private void btnAddDiagram_Click(object sender, RibbonControlEventArgs e)
         {
             Globals.ThisAddIn.AddDiagramOnDocument();
+        }
+
+        private void btnImportDiagram_Click(object sender, RibbonControlEventArgs e)
+        {
+            Globals.ThisAddIn.ImportDiagramOnDocument();
         }
 
         private void btnEditDiagram_Click(object sender, RibbonControlEventArgs e)

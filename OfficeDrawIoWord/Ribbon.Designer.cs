@@ -37,6 +37,7 @@
             this.tab1 = this.Factory.CreateRibbonTab();
             this.group1 = this.Factory.CreateRibbonGroup();
             this.btnAddDiagram = this.Factory.CreateRibbonButton();
+            this.btnImportDiagram = this.Factory.CreateRibbonButton();
             this.btnEditDiagram = this.Factory.CreateRibbonButton();
             this.btnExport = this.Factory.CreateRibbonButton();
             this.separator1 = this.Factory.CreateRibbonSeparator();
@@ -56,6 +57,7 @@
             // group1
             // 
             this.group1.Items.Add(this.btnAddDiagram);
+            this.group1.Items.Add(this.btnImportDiagram);
             this.group1.Items.Add(this.btnEditDiagram);
             this.group1.Items.Add(this.btnExport);
             this.group1.Items.Add(this.separator1);
@@ -72,6 +74,15 @@
             this.btnAddDiagram.ScreenTip = "Add new Draw.io diagram at cursor position.";
             this.btnAddDiagram.ShowImage = true;
             this.btnAddDiagram.Click += new Microsoft.Office.Tools.Ribbon.RibbonControlEventHandler(this.btnAddDiagram_Click);
+            // 
+            // btnImportDiagram
+            // 
+            this.btnImportDiagram.Image = global::OfficeDrawIoWord.Properties.Resources.AddControl_16x;
+            this.btnImportDiagram.Label = "Import...";
+            this.btnImportDiagram.Name = "btnImportDiagram";
+            this.btnImportDiagram.ScreenTip = "Import and link a local .drawio or .drawio.png file.";
+            this.btnImportDiagram.ShowImage = true;
+            this.btnImportDiagram.Click += new Microsoft.Office.Tools.Ribbon.RibbonControlEventHandler(this.btnImportDiagram_Click);
             // 
             // btnEditDiagram
             // 
@@ -131,6 +142,7 @@
         internal Microsoft.Office.Tools.Ribbon.RibbonTab tab1;
         internal Microsoft.Office.Tools.Ribbon.RibbonGroup group1;
         internal Microsoft.Office.Tools.Ribbon.RibbonButton btnAddDiagram;
+        internal Microsoft.Office.Tools.Ribbon.RibbonButton btnImportDiagram;
         internal Microsoft.Office.Tools.Ribbon.RibbonButton btnEditDiagram;
         internal Microsoft.Office.Tools.Ribbon.RibbonButton btnExport;
         internal Microsoft.Office.Tools.Ribbon.RibbonButton btnSettings;
